@@ -332,15 +332,21 @@ end
 Kinds.WORLD_MOVES = 30
 local moves, pending = 0, nil
 
--- The game moves a channel's saved color with it; only the colors this session
--- has already read (ChatTypeInfo) are swapped, like the game's own Channels
--- settings do. Setting them again with ChangeChatColor read colors the game
--- hadn't updated yet when a slot moved twice in one pass, and mixed them up.
-local function swapColors(a, b)
-    local info = ChatTypeInfo
-    if type(info) ~= "table" then return end
-    local ta, tb = "CHANNEL" .. a, "CHANNEL" .. b
-    info[ta], info[tb] = info[tb], info[ta]
+-- Each moved channel takes its color along. Every color is read before the
+-- first move and set once at the end with the game's ChangeChatColor: setting
+-- them after each move read colors the game hadn't updated yet when a slot moved
+-- twice, and writing ChatTypeInfo from here (as the game's own Channels settings
+-- do) would taint it for the game's chat code in a fight.
+local function moveColors(ids, from, here)
+    local Chat = ns.Chat
+    if not Chat then return end
+    for _, id in ipairs(ids) do
+        local c = from[here[id]]
+        if c then
+            local now = Chat.ColorOf("CHANNEL" .. id)
+            if now[1] ~= c[1] or now[2] ~= c[2] or now[3] ~= c[3] then Chat.SetColor("CHANNEL" .. id, c) end
+        end
+    end
 end
 
 function Kinds.WorldFirst()
@@ -362,6 +368,11 @@ function Kinds.WorldFirst()
         at[name], here[id] = id, name
     end
     table.sort(ids)
+    local colorOf = {}
+    if ns.Chat then
+        for _, id in ipairs(ids) do colorOf[here[id]] = ns.Chat.ColorOf("CHANNEL" .. id) end
+    end
+    local moved = false
     local want = world
     for _, name in ipairs(other) do want[#want + 1] = name end
     for k, id in ipairs(ids) do
@@ -369,11 +380,12 @@ function Kinds.WorldFirst()
         if from ~= id then
             local there = here[id]
             C.SwapChatChannelsByChannelIndex(from, id)
-            swapColors(from, id)
+            moved = true
             moves = moves + 1
             here[id], here[from], at[name], at[there] = name, there, id, from
         end
     end
+    if moved then moveColors(ids, colorOf, here) end
     Kinds.ApplyColors()
 end
 

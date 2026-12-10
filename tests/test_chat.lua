@@ -7236,15 +7236,22 @@ T.test("chat: a channel's color stays with the channel when its number changes",
         end,
         SwapChatChannelsByChannelIndex = function(a, b) slots[a], slots[b] = slots[b], slots[a] end,
     }, { __index = was[2] })
-    local info = setmetatable({}, { __index = was[4] })
-    for n = 1, 9 do info["CHANNEL" .. n] = { r = 1, g = 0.75, b = 0.75 } end
+    -- Only the game writes ChatTypeInfo: one written from addon code is tainted
+    -- for the game's chat code in a fight.
+    local store, written = {}, {}
+    for n = 1, 9 do store["CHANNEL" .. n] = { r = 1, g = 0.75, b = 0.75 } end
+    local info = setmetatable({}, {
+        __index = function(_, k) if store[k] ~= nil then return store[k] end return was[4] and was[4][k] end,
+        __newindex = function(_, k, v) written[#written + 1] = k; store[k] = v end,
+        __pairs = function() return next, store, nil end,
+    })
     _G.ChatTypeInfo = info
     local sets = 0
     _G.ChangeChatColor = function(t, r, g, b)
         sets = sets + 1
         -- The game keeps colors to 1/255.
         local q = function(v) return math.floor(v * 255 + 0.5) / 255 end
-        info[t] = { r = q(r), g = q(g), b = q(b) }
+        store[t] = { r = q(r), g = q(g), b = q(b) }
     end
     local Kinds, Filter = stub.chatModule.Kinds, stub.chatModule.Filter
     Filter.SetColor("trade", { 0.1, 0.9, 0.3 })
@@ -7268,7 +7275,7 @@ T.test("chat: a channel's color stays with the channel when its number changes",
     -- The login reorder moves the colors with the channels (several moves through
     -- the same slot), then each still has its own.
     slots = { "MyGuildSync", "Other", "General - Elwynn Forest", "Trade - City" }
-    for n = 1, 4 do info["CHANNEL" .. n] = { r = n / 10, g = n / 10, b = n / 10 } end
+    for n = 1, 4 do store["CHANNEL" .. n] = { r = n / 10, g = n / 10, b = n / 10 } end
     stub.FireEvent("PLAYER_ENTERING_WORLD", true, false)
     stub.FireEvent("CHANNEL_UI_UPDATE"); stub.RunTimers()
     T.eq(slots[1], "General - Elwynn Forest", "General moved to 1")
@@ -7281,6 +7288,7 @@ T.test("chat: a channel's color stays with the channel when its number changes",
     local other
     for id = 1, #slots do if slots[id] == "Other" then other = id end end
     T.near(info["CHANNEL" .. other].r, 0.2, 0.01, "a channel never picked takes its color along when moved")
+    T.eq(#written, 0, "nothing but the game wrote ChatTypeInfo: " .. tostring(written[1]))
     _G.GetChannelList, _G.C_ChatInfo, _G.ChangeChatColor, _G.ChatTypeInfo = was[1], was[2], was[3], was[4]
     DaylightUI:Set("Chat", "channelColors", nil)
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
