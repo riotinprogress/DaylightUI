@@ -2,7 +2,7 @@
 -- settings: one switch per kind in three columns (chat, channels, the rest).
 -- Each name is in its message color with a swatch to change it (through the
 -- game's ChangeChatColor on the kind's main chat type, like the Message colors
--- card). "Everything" is on top; switching one kind off from there keeps the rest.
+-- card; a channel's is also kept by channel, Kinds.SetColor). "Everything" is on top; switching one kind off from there keeps the rest.
 -- The channels column lists the channels you're in by their game names
 -- (Kinds.Joined), then world channels you're not in, then "Other channels".
 -- Short tags are set in the chat options (Options.lua): they're for the whole chat.
@@ -69,8 +69,14 @@ function Filter.TypeOf(kind) return Filter.COLOR_OF[kind] or channelType(kind) e
 
 function Filter.ColorOf(kind) return ns.Chat.ColorOf(Filter.TypeOf(kind)) end
 
+-- A channel's color is kept by channel, so it stays on that channel when its
+-- number changes (Kinds.SetColor).
 function Filter.SetColor(kind, c)
-    ns.Chat.SetColor(Filter.TypeOf(kind), c)
+    if Filter.COLOR_OF[kind] then
+        ns.Chat.SetColor(Filter.TypeOf(kind), c)
+    else
+        ns.Kinds.SetColor(kind, c)
+    end
     Filter.Paint()
 end
 

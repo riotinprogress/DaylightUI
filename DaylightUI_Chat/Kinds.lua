@@ -332,13 +332,15 @@ end
 Kinds.WORLD_MOVES = 30
 local moves, pending = 0, nil
 
+-- The game moves a channel's saved color with it; only the colors this session
+-- has already read (ChatTypeInfo) are swapped, like the game's own Channels
+-- settings do. Setting them again with ChangeChatColor read colors the game
+-- hadn't updated yet when a slot moved twice in one pass, and mixed them up.
 local function swapColors(a, b)
-    local Chat = ns.Chat
-    if not Chat then return end
-    local ca, cb = Chat.ColorOf("CHANNEL" .. a), Chat.ColorOf("CHANNEL" .. b)
-    if ca[1] == cb[1] and ca[2] == cb[2] and ca[3] == cb[3] then return end
-    Chat.SetColor("CHANNEL" .. a, cb)
-    Chat.SetColor("CHANNEL" .. b, ca)
+    local info = ChatTypeInfo
+    if type(info) ~= "table" then return end
+    local ta, tb = "CHANNEL" .. a, "CHANNEL" .. b
+    info[ta], info[tb] = info[tb], info[ta]
 end
 
 function Kinds.WorldFirst()
@@ -372,7 +374,77 @@ function Kinds.WorldFirst()
             here[id], here[from], at[name], at[there] = name, there, id, from
         end
     end
+    Kinds.ApplyColors()
 end
+
+-- Channel colors you pick are kept by channel (its kind: "general", "trade",
+-- "ch:name"), not by number. The game saves a channel's color under its number
+-- (CHANNEL5), so when another addon's channels join in a different order, or a
+-- channel leaves and comes back on another number, the color stayed on the number
+-- and showed on some other channel. Each joined channel gets its own back.
+function Kinds.SavedColors()
+    local saved = DaylightUI:Get("Chat", "channelColors")
+    return type(saved) == "table" and saved or {}
+end
+
+-- Picking one also keeps the colors the other joined channels show right now, so
+-- the ones left as they were don't take a moved channel's color later.
+function Kinds.SetColor(kind, c)
+    if type(kind) ~= "string" or type(c) ~= "table" then return end
+    local colors = {}
+    for k, v in pairs(Kinds.SavedColors()) do colors[k] = v end
+    local info = type(ChatTypeInfo) == "table" and ChatTypeInfo or {}
+    for _, ch in ipairs(Kinds.Joined()) do
+        local now = info["CHANNEL" .. ch.id]
+        if not colors[ch.kind] and type(now) == "table" and type(now.r) == "number" then
+            colors[ch.kind] = { now.r, now.g, now.b }
+        end
+    end
+    colors[kind] = { c[1], c[2], c[3] }
+    DaylightUI:Set("Chat", "channelColors", colors)
+    Kinds.ApplyColors()
+end
+
+-- The game keeps colors to about 1/255, so a color read back is never exactly the
+-- one set: close enough is the same, or each UPDATE_CHAT_COLOR would set it again.
+local function near(a, b) return type(a) == "number" and math.abs(a - b) < 0.01 end
+local function same(info, c)
+    return type(info) == "table" and near(info.r, c[1]) and near(info.g, c[2]) and near(info.b, c[3])
+end
+
+function Kinds.ApplyColors()
+    local Chat = ns.Chat
+    if not Chat then return end
+    local saved = Kinds.SavedColors()
+    if not next(saved) then return end
+    local info = type(ChatTypeInfo) == "table" and ChatTypeInfo or {}
+    for _, ch in ipairs(Kinds.Joined()) do
+        local c = saved[ch.kind]
+        local t = "CHANNEL" .. ch.id
+        if type(c) == "table" and type(c[1]) == "number" and not same(info[t], c) then
+            Chat.SetColor(t, c)
+        end
+    end
+end
+
+-- Channels join, leave and get renumbered several times while logging in and
+-- changing zones: put the colors back once each burst settles.
+local applyPending = false
+local function applySoon()
+    if applyPending then return end
+    applyPending = true
+    C_Timer.After(0.5, function()
+        applyPending = false
+        Kinds.ApplyColors()
+    end)
+end
+DaylightUI.RegisterEvent("CHANNEL_UI_UPDATE", applySoon)
+DaylightUI.RegisterEvent("CHAT_MSG_CHANNEL_NOTICE", applySoon)
+DaylightUI.RegisterEvent("PLAYER_ENTERING_WORLD", applySoon)
+DaylightUI.RegisterEvent("UPDATE_CHAT_COLOR", function(_, chatType)
+    -- The game loads its saved colors after login, over the ones put back.
+    if type(chatType) == "string" and not secret(chatType) and string.find(chatType, "^CHANNEL%d") then applySoon() end
+end)
 
 -- Only right after logging in. The game announces each channel with its number
 -- ("Changed Channel: [7. LookingForGroup]"), so a channel joined later, or after a
