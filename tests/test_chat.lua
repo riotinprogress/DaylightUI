@@ -7243,7 +7243,6 @@ T.test("chat: a channel's color stays with the channel when its number changes",
     local info = setmetatable({}, {
         __index = function(_, k) if store[k] ~= nil then return store[k] end return was[4] and was[4][k] end,
         __newindex = function(_, k, v) written[#written + 1] = k; store[k] = v end,
-        __pairs = function() return next, store, nil end,
     })
     _G.ChatTypeInfo = info
     local sets = 0
@@ -7289,6 +7288,15 @@ T.test("chat: a channel's color stays with the channel when its number changes",
     for id = 1, #slots do if slots[id] == "Other" then other = id end end
     T.near(info["CHANNEL" .. other].r, 0.2, 0.01, "a channel never picked takes its color along when moved")
     T.eq(#written, 0, "nothing but the game wrote ChatTypeInfo: " .. tostring(written[1]))
+    T.falsy(Kinds.SavedColors()["ch:other"], "while the login settles, a channel never picked isn't kept yet")
+    -- Once it settles, a channel never picked keeps the color it shows, and takes
+    -- it along when its number changes later.
+    stub.Advance(Kinds.WORLD_SETTLE + 2)
+    stub.FireEvent("CHANNEL_UI_UPDATE"); stub.RunTimers()
+    T.near(Kinds.SavedColors()["ch:other"][1], 0.2, 0.01, "kept after the login settles")
+    slots = { "General - Elwynn Forest", "Trade - City", "MyGuildSync", "Other" }
+    stub.FireEvent("CHANNEL_UI_UPDATE"); stub.RunTimers()
+    T.near(info.CHANNEL4.r, 0.2, 0.01, "a channel never picked keeps its color on a new number")
     _G.GetChannelList, _G.C_ChatInfo, _G.ChangeChatColor, _G.ChatTypeInfo = was[1], was[2], was[3], was[4]
     DaylightUI:Set("Chat", "channelColors", nil)
     T.eq(#stub.errors, 0, tostring(stub.errors[1]))
