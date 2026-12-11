@@ -332,11 +332,8 @@ end
 Kinds.WORLD_MOVES = 30
 local moves, pending = 0, nil
 
--- Each moved channel takes its color along. Every color is read before the
--- first move and set once at the end with the game's ChangeChatColor: setting
--- them after each move read colors the game hadn't updated yet when a slot moved
--- twice, and writing ChatTypeInfo from here (as the game's own Channels settings
--- do) would taint it for the game's chat code in a fight.
+-- Moved channels take their colors along. Set through ChangeChatColor: writing
+-- ChatTypeInfo from an addon taints it for the game's chat code.
 local function moveColors(ids, from, here)
     local Chat = ns.Chat
     if not Chat then return end
@@ -389,46 +386,50 @@ function Kinds.WorldFirst()
     Kinds.ApplyColors()
 end
 
--- Channel colors you pick are kept by channel (its kind: "general", "trade",
--- "ch:name"), not by number. The game saves a channel's color under its number
--- (CHANNEL5), so when another addon's channels join in a different order, or a
--- channel leaves and comes back on another number, the color stayed on the number
--- and showed on some other channel. Each joined channel gets its own back.
+-- The game saves a channel's color by number (CHANNEL5), and numbers change when
+-- addons join their channels in another order. Colors are kept by kind instead.
 function Kinds.SavedColors()
     local saved = DaylightUI:Get("Chat", "channelColors")
     return type(saved) == "table" and saved or {}
 end
 
--- Picking one also keeps the colors the other joined channels show right now, so
--- the ones left as they were don't take a moved channel's color later.
-function Kinds.SetColor(kind, c)
-    if type(kind) ~= "string" or type(c) ~= "table" then return end
-    local colors = {}
-    for k, v in pairs(Kinds.SavedColors()) do colors[k] = v end
+-- A copy of saved plus the color each joined channel shows now, for kinds not
+-- kept yet, and whether any was added.
+local function withShown(saved)
+    local colors, added = {}, false
+    for k, v in pairs(saved) do colors[k] = v end
     local info = type(ChatTypeInfo) == "table" and ChatTypeInfo or {}
     for _, ch in ipairs(Kinds.Joined()) do
         local now = info["CHANNEL" .. ch.id]
         if not colors[ch.kind] and type(now) == "table" and type(now.r) == "number" then
             colors[ch.kind] = { now.r, now.g, now.b }
+            added = true
         end
     end
+    return colors, added
+end
+
+function Kinds.SetColor(kind, c)
+    if type(kind) ~= "string" or type(c) ~= "table" then return end
+    local colors = withShown(Kinds.SavedColors())
     colors[kind] = { c[1], c[2], c[3] }
     DaylightUI:Set("Chat", "channelColors", colors)
     Kinds.ApplyColors()
 end
 
--- The game keeps colors to about 1/255, so a color read back is never exactly the
--- one set: close enough is the same, or each UPDATE_CHAT_COLOR would set it again.
+-- The game rounds colors to 1/255: exact checks would set them again forever.
 local function near(a, b) return type(a) == "number" and math.abs(a - b) < 0.01 end
 local function same(info, c)
     return type(info) == "table" and near(info.r, c[1]) and near(info.g, c[2]) and near(info.b, c[3])
 end
 
+-- Once the login reorder is over, a channel without a kept color keeps the one
+-- it shows, so it can't take a moved channel's color later.
+local settleUntil = 0
 function Kinds.ApplyColors()
     local Chat = ns.Chat
     if not Chat then return end
     local saved = Kinds.SavedColors()
-    if not next(saved) then return end
     local info = type(ChatTypeInfo) == "table" and ChatTypeInfo or {}
     for _, ch in ipairs(Kinds.Joined()) do
         local c = saved[ch.kind]
@@ -437,10 +438,13 @@ function Kinds.ApplyColors()
             Chat.SetColor(t, c)
         end
     end
+    if GetTime() > settleUntil then
+        local colors, added = withShown(saved)
+        if added then DaylightUI:Set("Chat", "channelColors", colors) end
+    end
 end
 
--- Channels join, leave and get renumbered several times while logging in and
--- changing zones: put the colors back once each burst settles.
+-- Channels change in bursts (login, zones): apply once each settles.
 local applyPending = false
 local function applySoon()
     if applyPending then return end
@@ -454,7 +458,7 @@ DaylightUI.RegisterEvent("CHANNEL_UI_UPDATE", applySoon)
 DaylightUI.RegisterEvent("CHAT_MSG_CHANNEL_NOTICE", applySoon)
 DaylightUI.RegisterEvent("PLAYER_ENTERING_WORLD", applySoon)
 DaylightUI.RegisterEvent("UPDATE_CHAT_COLOR", function(_, chatType)
-    -- The game loads its saved colors after login, over the ones put back.
+    -- The game loads its saved colors after login, over ours.
     if type(chatType) == "string" and not secret(chatType) and string.find(chatType, "^CHANNEL%d") then applySoon() end
 end)
 
@@ -462,9 +466,11 @@ end)
 -- ("Changed Channel: [7. LookingForGroup]"), so a channel joined later, or after a
 -- reload, keeps that number: moving it then sent /7 into another addon's channel.
 Kinds.WORLD_SETTLE = 30
-local settleUntil = 0
 DaylightUI.RegisterEvent("PLAYER_ENTERING_WORLD", function(_, isLogin)
-    if isLogin then settleUntil = GetTime() + Kinds.WORLD_SETTLE end
+    if isLogin then
+        settleUntil = GetTime() + Kinds.WORLD_SETTLE
+        C_Timer.After(Kinds.WORLD_SETTLE + 1, applySoon)
+    end
 end)
 
 -- The list changes several times while logging in: look once it settles.
